@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt -i https://pypi.tuna.tsinghua
 
 COPY main.py /app/main.py
 COPY scheduler.py /app/scheduler.py
-COPY config.ini /app/config.ini
+COPY config/config.ini /app/config.ini
 
 ENV PYTHONUNBUFFERED=1
 

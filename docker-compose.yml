@@ -1,0 +1,9 @@
+services:
+  leigod-pause-timer:
+    container_name: leigod-pause-timer
+    build:
+      context: .
+    restart: always
+    volumes:
+      - ./logs:/app/logs
+      - ./config:/app/config
