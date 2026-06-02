@@ -3,36 +3,20 @@ import sys
 import time
 import subprocess
 from datetime import datetime
-import configparser
-from croniter import croniter
-import pytz
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE_DIR, "config", "config.ini")
-SCRIPT_PATH = os.path.join(BASE_DIR, "main.py")
-LOGS_DIR = os.path.join(BASE_DIR, "logs")
+import pytz
+from croniter import croniter
+
+from leigod_timer.config import load_scheduler_config
+from leigod_timer.paths import CONFIG_PATH, LOGS_DIR, MAIN_SCRIPT_PATH
+
+
+SCRIPT_PATH = MAIN_SCRIPT_PATH
 
 
 def ensure_logs_dir():
     if not os.path.exists(LOGS_DIR):
         os.makedirs(LOGS_DIR, exist_ok=True)
-
-
-def load_config() -> tuple[str, str]:
-    cfg = configparser.ConfigParser()
-    if not os.path.exists(CONFIG_PATH):
-        raise FileNotFoundError(f"未找到配置文件: {CONFIG_PATH}")
-    cfg.read(CONFIG_PATH, encoding="utf-8-sig")
-    if "config" not in cfg:
-        raise ValueError("配置文件中缺少 [config] 节")
-
-    section = cfg["config"]
-    cron_expr = section.get("cron", "").strip()
-    if not cron_expr:
-        raise ValueError("config.ini 中缺少 cron 配置项")
-
-    tz_name = section.get("timezone", "UTC").strip()
-    return cron_expr, tz_name
 
 
 def get_timezone(tz_name: str):
@@ -74,22 +58,15 @@ def run_pause_script(tz):
             print(output, end="")
 
         with open(log_filepath, "w", encoding="utf-8") as f:
-            f.write(f"执行时间: {now_str}\
-")
-            f.write(f"命令: {' '.join(cmd)}\
-")
-            f.write("=" * 50 + "\
-")
+            f.write(f"执行时间: {now_str}\n")
+            f.write(f"命令: {' '.join(cmd)}\n")
+            f.write("=" * 50 + "\n")
             f.write(output)
-            f.write("\
-" + "=" * 50 + "\
-")
-            f.write(f"退出码: {result.returncode}\
-")
+            f.write("\n" + "=" * 50 + "\n")
+            f.write(f"退出码: {result.returncode}\n")
 
     except Exception as e:
-        error_msg = f"[scheduler] 调用 {SCRIPT_PATH} 失败: {e}\
-"
+        error_msg = f"[scheduler] 调用 {SCRIPT_PATH} 失败: {e}\n"
         print(error_msg, end="")
         with open(log_filepath, "w", encoding="utf-8") as f:
             f.write(error_msg)
@@ -101,7 +78,7 @@ def run_pause_script(tz):
 def main():
     ensure_logs_dir()
 
-    cron_expr, tz_name = load_config()
+    cron_expr, tz_name = load_scheduler_config(CONFIG_PATH)
     tz = get_timezone(tz_name)
 
     itr = croniter(cron_expr, datetime.now(tz))
@@ -119,7 +96,7 @@ def main():
         if cur_mtime is not None and last_mtime is not None and cur_mtime != last_mtime:
             last_mtime = cur_mtime
             try:
-                new_cron, new_tz_name = load_config()
+                new_cron, new_tz_name = load_scheduler_config(CONFIG_PATH)
                 new_tz = get_timezone(new_tz_name)
 
                 if new_cron != cron_expr or new_tz_name != tz_name:
