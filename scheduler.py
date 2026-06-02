@@ -56,7 +56,7 @@ def run_pause_script(tz):
     log_filename = now_local.strftime("%y-%m-%d-%H-%M-%S") + ".log"
     log_filepath = os.path.join(LOGS_DIR, log_filename)
 
-    print(f"[{now_str}] 开始执行暂停脚本: {SCRIPT_PATH}")
+    print(f"[{now_str}] 开始执行多账号暂停脚本: {SCRIPT_PATH}")
     print(f"[{now_str}] 日志保存到: {log_filepath}")
 
     cmd = [sys.executable, SCRIPT_PATH]

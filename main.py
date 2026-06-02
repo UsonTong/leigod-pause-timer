@@ -1,22 +1,49 @@
-import requests
-import json
-import time
-from urllib.parse import urlencode
-import hashlib
 import configparser
+import json
 import os
+
+import requests
 
 CONFIG_FILE = "config/config.ini"                 # 配置文件路径（配合目录挂载）
 LEIGOD_BASE = "https://webapi.leigod.com"         # API 地址
-SIGN_KEY = "5C5A639C20665313622F51E93E3F2783"     # 签名
+
+
+def load_accounts(config_path: str = CONFIG_FILE) -> list[dict[str, str]]:
+    cfg = configparser.ConfigParser()
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"未找到配置文件: {config_path}")
+
+    cfg.read(config_path, encoding="utf-8-sig")
+
+    accounts = []
+    for section_name in cfg.sections():
+        if not section_name.startswith("account:"):
+            continue
+
+        account_name = section_name.split(":", 1)[1].strip()
+        if not account_name:
+            raise ValueError(f"账号节名称无效: [{section_name}]")
+
+        account_token = cfg.get(section_name, "account_token", fallback="").strip()
+        if not account_token:
+            raise ValueError(f"账号节 [{section_name}] 中缺少 account_token")
+
+        accounts.append({
+            "section": section_name,
+            "name": account_name,
+            "account_token": account_token,
+        })
+
+    if not accounts:
+        raise ValueError("配置文件中缺少账号配置，请至少添加一个 [account:<name>] 节")
+
+    return accounts
 
 
 class LeigodClient:
-    def __init__(self, config_path: str = CONFIG_FILE):
-        self.config_path = config_path
+    def __init__(self, account_token: str):
         self.session = requests.Session()
         self.base = LEIGOD_BASE
-        self.sign_key = SIGN_KEY
         self.headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -27,48 +54,7 @@ class LeigodClient:
             "Accept": "application/json, text/javascript, */*; q=0.01",
             "Connection": "keep-alive",
         }
-
-        self.uname = ""
-        self.password = ""
-        self.password_is_md5 = False
-        self.account_token = ""
-
-        self._load_config()
-
-    def _load_config(self):
-        cfg = configparser.ConfigParser()
-        if not os.path.exists(self.config_path):
-            raise FileNotFoundError(f"未找到配置文件: {self.config_path}")
-        cfg.read(self.config_path, encoding="utf-8-sig")
-        if "config" not in cfg:
-            raise ValueError("配置文件中缺少 [config] 节")
-        section = cfg["config"]
-
-        self.uname = section.get("uname", "").strip()
-        self.password = section.get("password", "").strip()
-        self.account_token = section.get("account_token", "").strip()
-        md5_flag = section.get("md5", "0").strip()
-        self.password_is_md5 = (md5_flag == "1")
-
-        self._cfg = cfg
-        self._cfg_section = section
-
-    def _save_account_token(self, token: str):
-        self.account_token = token
-        self._cfg.set("config", "account_token", token)
-        with open(self.config_path, "w", encoding="utf-8") as f:
-            self._cfg.write(f)
-
-    @staticmethod
-    def _md5(text: str) -> str:
-        h = hashlib.md5()
-        h.update(text.encode("utf-8"))
-        return h.hexdigest()
-
-    def _sign_body(self, body: dict) -> None:
-        body["ts"] = int(time.time())
-        raw = urlencode(sorted(body.items())) + "&key=" + self.sign_key
-        body["sign"] = self._md5(raw)
+        self.account_token = account_token.strip()
 
     def _parse_json_or_waf(self, resp) -> (bool, dict | str):
         text_preview = resp.text[:300]
@@ -81,54 +67,9 @@ class LeigodClient:
         except Exception:
             return False, f"响应无法解析为 JSON: {text_preview}"
 
-    def login(self) -> (bool, str):
-        if not self.uname or not self.password:
-            return False, "配置文件中用户名或密码为空"
-
-        pwd_to_send = self.password
-        if not self.password_is_md5:
-            pwd_to_send = self._md5(self.password)
-
-        url = f"{self.base}/api/auth/login/v1"
-        body = {
-            "account_token": "null",
-            "country_code": 86,
-            "lang": "zh_CN",
-            "mobile_num": self.uname,
-            "os_type": 4,
-            "password": pwd_to_send,
-            "region_code": 1,
-            "src_channel": "guanwang",
-            "username": self.uname,
-        }
-        self._sign_body(body)
-
-        try:
-            resp = self.session.post(url, data=body, headers=self.headers, timeout=10)
-        except Exception as e:
-            return False, f"登录请求异常: {e}"
-
-        ok, data_or_msg = self._parse_json_or_waf(resp)
-        if not ok:
-            return False, f"登录失败: {data_or_msg}"
-
-        data = data_or_msg
-        if data.get("code") == 0:
-            token = (
-                data.get("data", {})
-                .get("login_info", {})
-                .get("account_token", "")
-            )
-            if not token:
-                return False, "登录成功但未返回 token"
-            self._save_account_token(token)
-            return True, token
-
-        return False, f"登录失败: {data.get('msg', '未知错误')}"
-
     def get_account_info(self) -> (bool, dict | str):
         if not self.account_token:
-            return False, "尚未登录或配置文件中 token 为空"
+            return False, "配置中的 token 为空"
 
         url = f"{self.base}/api/user/info"
         body = {
@@ -150,71 +91,97 @@ class LeigodClient:
         code = data.get("code")
         if code == 0:
             return True, data.get("data", {})
-        elif code == 400006:
+        if code == 400006:
             return False, "账号未登录或 token 失效"
-        else:
-            return False, f"获取账号信息失败: {data.get('msg', '未知错误')}"
+
+        return False, f"获取账号信息失败: {data.get('msg', '未知错误')}"
 
     def is_paused(self) -> (bool, str):
         ok, info = self.get_account_info()
         if not ok:
             return False, info
+
         pause_status = info.get("pause_status_id")
         if pause_status == 1:
             return True, "当前已暂停"
-        elif pause_status == 0:
+        if pause_status == 0:
             return True, "当前未暂停"
-        else:
-            return True, f"未知暂停状态: {pause_status}"
+
+        return True, f"未知暂停状态: {pause_status}"
 
     def pause(self) -> str:
         if not self.account_token:
-            ok, msg = self.login()
-            if not ok:
-                return f"暂停失败: {msg}"
+            return "暂停失败: 配置中的 token 为空"
 
         ok, status_msg = self.is_paused()
-        if ok and "已暂停" in status_msg:
+        if not ok:
+            return f"暂停失败: {status_msg}"
+        if "已暂停" in status_msg:
             return "无需操作：账号已经处于暂停状态"
 
         url = f"{self.base}/api/user/pause"
-        for attempt in range(3):
-            body = {
-                "account_token": self.account_token,
-                "lang": "zh_CN",
-                "os_type": 4,
-            }
-            try:
-                resp = self.session.post(url, data=body, headers=self.headers, timeout=10)
-            except Exception as e:
-                return f"暂停请求异常: {e}"
+        body = {
+            "account_token": self.account_token,
+            "lang": "zh_CN",
+            "os_type": 4,
+        }
 
-            ok, data_or_msg = self._parse_json_or_waf(resp)
-            if not ok:
-                return f"暂停失败: {data_or_msg}"
+        try:
+            resp = self.session.post(url, data=body, headers=self.headers, timeout=10)
+        except Exception as e:
+            return f"暂停请求异常: {e}"
 
-            data = data_or_msg
-            code = data.get("code")
-            msg = data.get("msg", "无返回 msg")
+        ok, data_or_msg = self._parse_json_or_waf(resp)
+        if not ok:
+            return f"暂停失败: {data_or_msg}"
 
-            if code == 0:
-                return "暂停成功"
-            if code == 400006:
-                ok, login_msg = self.login()
-                if not ok:
-                    return f"暂停失败：token 失效且重新登录失败: {login_msg}"
-                continue
+        data = data_or_msg
+        code = data.get("code")
+        msg = data.get("msg", "无返回 msg")
 
-            return f"暂停失败：{msg}（code={code}）"
+        if code == 0:
+            return "暂停成功"
+        if code == 400006:
+            return "暂停失败：token 失效或未登录"
 
-        return "暂停失败：多次重试仍未成功"
+        return f"暂停失败：{msg}（code={code}）"
 
 
-def main():
-    client = LeigodClient(CONFIG_FILE)
-    result = client.pause()
-    print(result)
+def run_all_accounts(accounts: list[dict[str, str]]) -> tuple[list[tuple[str, str]], int, int]:
+    results = []
+    success_count = 0
+    failure_count = 0
+
+    for account in accounts:
+        label = f"[{account['section']}]"
+        client = LeigodClient(account["account_token"])
+        result = client.pause()
+        results.append((label, result))
+
+        if result.startswith("暂停失败"):
+            failure_count += 1
+        else:
+            success_count += 1
+
+    return results, success_count, failure_count
+
+
+def main() -> int:
+    try:
+        accounts = load_accounts(CONFIG_FILE)
+    except Exception as e:
+        print(f"配置错误: {e}")
+        return 1
+
+    results, success_count, failure_count = run_all_accounts(accounts)
+
+    for label, result in results:
+        print(f"{label} {result}")
+
+    total_count = len(accounts)
+    print(f"汇总：共 {total_count} 个账号，成功 {success_count} 个，失败 {failure_count} 个")
+    return 0 if failure_count == 0 else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
